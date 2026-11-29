@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -1361,29 +1363,28 @@ def test_app_self_update_check_and_apply_source_and_frozen(web_env, monkeypatch)
     # 3. POST /api/app/update/apply in mocked frozen EXE mode
     downloaded_exe = web_env["tmp_path"] / "downloaded.exe"
     downloaded_exe.write_bytes(b"MZ-fake-exe")
-    fake_script = web_env["tmp_path"] / "replace.bat"
-    fake_script.write_text("@echo off\r\n", encoding="utf-8")
-
     called: dict[str, Any] = {"launched": False, "stopped": False, "exited": []}
 
-    fake_updater = types.ModuleType("core.self_updater")
-    fake_updater.check_app_update = lambda **_kw: fake_info
-    fake_updater.download_and_verify_update = lambda *a, **kw: downloaded_exe
+    # Use the REAL self_updater module so the server's call signatures are checked
+    # against the real functions. Only network download and process launch are stubbed.
+    import core.self_updater as real_updater
 
-    def _create_script(new_exe, target_exe, **kw):
-        called["new_exe"] = Path(new_exe)
-        called["target_exe"] = Path(target_exe)
-        return fake_script
+    def _fake_download(info, dest_dir=None, target_dir=None, *, progress=None, progress_callback=None, **_kw):
+        # ProgressCallback is (downloaded, total, message), same as the real updater.
+        cb = progress or progress_callback
+        if cb is not None:
+            cb(0, 10, "正在下载更新安装包...")
+            cb(10, 10, "正在下载更新安装包...")
+        return downloaded_exe
 
     def _launch_script(script_path):
         called["launched"] = Path(script_path)
 
-    fake_updater.create_windows_replace_script = _create_script
-    fake_updater.launch_replace_script = _launch_script
-    import core
-
-    monkeypatch.setitem(sys.modules, "core.self_updater", fake_updater)
-    monkeypatch.setattr(core, "self_updater", fake_updater, raising=False)
+    monkeypatch.setattr(real_updater, "check_app_update", lambda **_kw: fake_info)
+    monkeypatch.setattr(real_updater, "download_and_verify_update", _fake_download)
+    monkeypatch.setattr(real_updater, "launch_replace_script", _launch_script)
+    # Keep the generated replace script inside the test's tmp dir.
+    monkeypatch.setattr(tempfile, "tempdir", str(web_env["tmp_path"]))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(web_env["tmp_path"] / "anqicms站群控制台.exe"))
 
@@ -1403,8 +1404,13 @@ def test_app_self_update_check_and_apply_source_and_frozen(web_env, monkeypatch)
     assert res_exe["applied"] is True
     assert res_exe["restarting"] is True
     assert res_exe["source_mode"] is False
-    assert called["new_exe"] == downloaded_exe
-    assert called["launched"] == fake_script
+    # The real replace script must have been generated for this PID and these exe paths.
+    script_path = Path(called["launched"])
+    assert script_path.name == f"anqicms-self-update-{os.getpid()}.cmd"
+    script_text = script_path.read_text(encoding="utf-8")
+    assert f'set "PID={os.getpid()}"' in script_text
+    assert downloaded_exe.name in script_text
+    assert "anqicms站群控制台.exe" in script_text
 
     assert exit_ev.wait(timeout=3.5)
     assert called["stopped"] is True

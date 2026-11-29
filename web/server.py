@@ -1364,7 +1364,8 @@ class WebConsoleApp:
 
             update_progress(1, 3, f"正在下载并校验更新包 {latest_ver or ''}...")
 
-            def _dl_progress(downloaded: int, total: int = 0) -> None:
+            def _dl_progress(downloaded: int, total: int = 0, _message: str = "") -> None:
+                # core.self_updater.ProgressCallback is (downloaded, total, message).
                 if total > 0:
                     pct_mb = downloaded / (1024 * 1024)
                     tot_mb = total / (1024 * 1024)
@@ -1384,8 +1385,7 @@ class WebConsoleApp:
                 updater.create_windows_replace_script,
                 downloaded_path,
                 current_exe,
-                pid=os.getpid(),
-                restart=True,
+                current_pid=os.getpid(),
             )
             _call_with_supported_kwargs(updater.launch_replace_script, script_path)
 
